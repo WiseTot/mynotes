@@ -1679,6 +1679,13 @@ async function refreshSync(refresh) {
   else if (st.offline) { stat.textContent = '☁ нет сети'; stat.title = 'Облако недоступно: ' + (st.error || ''); }
   else if (!st.out && !st.inc) { stat.textContent = '☁ ✓'; stat.title = 'Всё синхронизировано'; }
   else stat.textContent = '';
+  // много удалений сразу — подозрительно (так выглядит потеря данных): предупредить до нажатия
+  if (st.outDel >= 3 || st.incDel >= 3) {
+    stat.textContent = '⚠ удаление ' + Math.max(st.outDel || 0, st.incDel || 0);
+    stat.title = st.outDel >= 3 ? 'Здесь пропало ' + st.outDel + ' записей. Если ты их не удалял — не нажимай «Отправить»: восстанови с другого устройства (☁ → «Восстановить облако»)'
+      : 'С другого устройства пришло удаление ' + st.incDel + ' записей. «Загрузить» спросит подтверждение';
+    stat.classList.add('warn');
+  }
 }
 let lastStatus = {};
 const driveError = e => e === 'drive-api-off'
@@ -1696,7 +1703,11 @@ async function drawSyncPop(msg = '') {
     ${info.connected
       ? `<div class="ok">✓ ${info.test ? 'Тестовое облако' : 'Google Диск подключён'}</div>
          <p class="hint">Приложение видит только свою скрытую папку на Диске — остальные файлы ему недоступны.</p>
-         <div class="btns"><button data-a="disc">Отключить</button></div>`
+         <div class="btns"><button data-a="disc">Отключить</button></div>
+         <hr><h5>Восстановить облако</h5>
+         <p class="hint">Если на другом устройстве что-то пропало: всё, что есть здесь, ляжет в облако поверх чужих удалений.
+           Потом на том устройстве нажми «Загрузить». Здесь ничего не удаляется.</p>
+         <div class="btns"><button data-a="restore">Восстановить облако с этого устройства</button></div>`
       : `<p>Заметки, группы и карты будут ходить между ПК и телефоном через твой Google Диск.
            Приложение видит только свою скрытую папку — остальной Диск ему недоступен.</p>
          <div class="btns"><button class="primary" data-a="conn">${st.expired ? 'Войти в Google снова' : 'Подключить Google Диск'}</button></div>`}
@@ -1727,12 +1738,20 @@ async function connectGoogle() {
   await refreshSync(true);
   drawSyncPop(r.error ? (r.error === 'timeout' ? 'Не дождался входа — попробуй ещё раз.' : 'Не получилось войти: ' + r.error) : 'Готово! Google Диск подключён.');
 }
-let discArmed = false;
+let discArmed = false, restoreArmed = false;
 spop.addEventListener('click', async e => {
   const a = e.target.closest('[data-a]')?.dataset.a;
   if (!a) return;
   const p1 = $('spP1')?.value || '', p2 = $('spP2')?.value || '';
   if (a === 'conn') return connectGoogle();
+  if (a === 'restore') { // в два нажатия
+    if (!restoreArmed) { restoreArmed = true; e.target.classList.add('armed'); e.target.textContent = 'Точно? Нажми ещё раз'; setTimeout(() => { restoreArmed = false; drawSyncPop(); }, 4000); return; }
+    restoreArmed = false;
+    save.flush();
+    const r = await api.invoke('sync-restore') || {};
+    await refreshSync(true);
+    return drawSyncPop(r.error ? 'Не получилось: ' + r.error : `Готово: в облаке снова ${r.restored} записей с этого устройства. На другом устройстве нажми «Загрузить».`);
+  }
   if (a === 'disc') {
     if (!discArmed) { discArmed = true; e.target.classList.add('armed'); e.target.textContent = 'Точно отключить?'; setTimeout(() => { discArmed = false; drawSyncPop(); }, 3000); return; }
     discArmed = false;
@@ -1761,8 +1780,11 @@ spop.addEventListener('click', async e => {
 $('syncOut').onclick = async () => {
   save.flush();
   syncing = true; $('syncOut').disabled = true;
-  const r = await api.invoke('sync-send') || {};
+  let r = await api.invoke('sync-send') || {};
+  if (r.confirmDelete && confirm(`Отправить УДАЛЕНИЕ ${r.confirmDelete} записей (заметки, группы, карты)?\nОни удалятся и на других устройствах.\n\nЕсли ты их не удалял — нажми «Отмена»: похоже, это устройство потеряло свои данные. Тогда открой ☁ на устройстве, где всё на месте, и нажми «Восстановить облако».`))
+    r = await api.invoke('sync-send', { allowDelete: true }) || {};
   syncing = false;
+  if (r.confirmDelete) { toast('Ничего не отправлено — удаление отменено'); return refreshSync(true); }
   if (r.error) toast(r.error === 'busy' ? 'Синхронизация уже идёт…' : 'Не получилось отправить: ' + r.error);
   else toast(`Отправлено: ${r.sent}` + (r.blocked ? ` · ${r.blocked} изменено и на другом устройстве — нажми «Загрузить», потом снова «Отправить»` : ''));
   refreshSync(true);
@@ -1770,8 +1792,11 @@ $('syncOut').onclick = async () => {
 $('syncIn').onclick = async () => {
   save.flush();
   syncing = true; $('syncIn').disabled = true;
-  const r = await api.invoke('sync-load') || {};
+  let r = await api.invoke('sync-load') || {};
+  if (r.confirmDelete && confirm(`С другого устройства пришло УДАЛЕНИЕ ${r.confirmDelete} записей. Удалить их и здесь?\n\nЕсли ты их не удалял — нажми «Отмена»: здесь ничего не изменится. Потом можно нажать ☁ → «Восстановить облако», чтобы вернуть их в облако с этого устройства.`))
+    r = await api.invoke('sync-load', { allowDelete: true }) || {};
   syncing = false; $('syncIn').disabled = false;
+  if (r.confirmDelete) { toast('Ничего не изменено — удаление отменено'); return refreshSync(true); }
   if (r.error) { toast('Не получилось загрузить: ' + r.error); return refreshSync(true); }
   const msg = `Загружено: ${r.loaded}` + (r.conflicts ? ` · ${r.conflicts} конфликт(а): вторая версия сохранена копией с пометкой «с другого устройства»` : '');
   // заметки и карты в окне устарели — перезагружаем окно и возвращаемся туда же

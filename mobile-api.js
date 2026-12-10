@@ -29,15 +29,17 @@
   const keys = () => tx('readonly', s => s.getAllKeys());
   navigator.storage?.persist?.(); // попросить браузер никогда не чистить эти данные
 
-  let notes = [], groups = [], maps = [], words = { freq: {}, dict: [] }, sync = null, password = '';
+  let notes = [], groups = [], maps = [], words = { freq: {}, dict: [] }, sync = null, password = '', loaded = false;
   const media = new Map(); // имя файла → адрес для показа (blob:)
   const ready = (async () => {
     [notes, groups, maps, words, sync, password] = await Promise.all(['notes', 'groups', 'maps', 'words', 'sync', 'pass'].map(get));
     notes ||= []; groups ||= []; maps ||= []; words ||= { freq: {}, dict: [] }; password ||= '';
     sync ||= { dev: crypto.randomUUID(), base: {} };
+    loaded = true; // с этого момента списки в памяти — настоящие, их можно записывать
     for (const k of await keys()) if (String(k).startsWith('media/')) media.set(k.slice(6), URL.createObjectURL(await get(k)));
   })();
-  const later = (fn, ms) => { let t; const f = () => { clearTimeout(t); t = setTimeout(fn, ms); }; f.now = () => { clearTimeout(t); return fn(); }; return f; };
+  // запись — только после загрузки (иначе пустые списки затёрли бы сохранённые)
+  const later = (fn, ms) => { let t; const go = () => loaded ? fn() : ready.then(fn); const f = () => { clearTimeout(t); t = setTimeout(go, ms); }; f.now = () => { clearTimeout(t); return loaded ? fn() : undefined; }; return f; };
   const saveNotes = later(() => put('notes', notes), 300), saveGroups = later(() => put('groups', groups), 300);
   const saveMaps = later(() => put('maps', maps), 400), saveWords = later(() => put('words', words), 1500);
   const flushAll = () => Promise.all([saveNotes.now(), saveGroups.now(), saveMaps.now(), saveWords.now()]);
@@ -186,19 +188,20 @@ const dropToken = () => { access = ''; accessExp = 0; localStorage.removeItem('g
       return { connected: true, offline: true, error: e.message, out };
     }
   }
-  const run = fn => async () => {
+  const run = fn => async opts => {
     await ready;
     if (busy) return { error: 'busy' };
     busy = true; interactive = true;
-    try { const r = await fn(); await put('sync', sync); cloudAt = 0; return r; }
+    try { const r = await fn(!!(opts && opts.allowDelete)); await put('sync', sync); cloudAt = 0; return r; }
     catch (e) { return { error: e.message }; }
     finally { busy = false; interactive = false; }
   };
   const isVideo = n => /\.(mp4|webm|m4v|ogv|mov)$/i.test(n);
-  const send = run(() => C.send({ provider: prov(), local: local(), base: sync.base, dev: sync.dev,
-    readMedia: async n => { const b = await get('media/' + n); return b && !isVideo(n) ? new Uint8Array(await b.arrayBuffer()) : null; } }));
-  const load = run(async () => {
-    const r = await C.load({ provider: prov(), local: local(), base: sync.base, newId: () => crypto.randomUUID(),
+  const readMedia = async n => { const b = await get('media/' + n); return b && !isVideo(n) ? new Uint8Array(await b.arrayBuffer()) : null; };
+  const send = run(allowDelete => C.send({ provider: prov(), local: local(), base: sync.base, dev: sync.dev, readMedia, allowDelete }));
+  const restore = run(() => C.restore({ provider: prov(), local: local(), base: sync.base, dev: sync.dev, readMedia }));
+  const load = run(async allowDelete => {
+    const r = await C.load({ provider: prov(), local: local(), base: sync.base, newId: () => crypto.randomUUID(), allowDelete,
       haveMedia: async n => media.has(n),
       writeMedia: async (n, bytes) => {
         if (!/^[\w-]+\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(n)) return; // только картинки
@@ -208,7 +211,7 @@ const dropToken = () => { access = ''; accessExp = 0; localStorage.removeItem('g
       } });
     C.apply({ note: notes, group: groups, map: maps }, r.changes);
     await Promise.all([put('notes', notes), put('groups', groups), put('maps', maps)]);
-    return { loaded: r.loaded, conflicts: r.conflicts };
+    return { loaded: r.loaded, conflicts: r.conflicts, confirmDelete: r.confirmDelete };
   });
 
   // ---------- то же API, что на ПК ----------
@@ -242,8 +245,9 @@ const dropToken = () => { access = ''; accessExp = 0; localStorage.removeItem('g
       catch (e) { return { ok: true, warn: e.message }; }
       finally { interactive = false; }
     },
-    'sync-send': () => send(),
-    'sync-load': () => load(),
+    'sync-send': opts => send(opts),
+    'sync-load': opts => load(opts),
+    'sync-restore': () => restore(),
   };
   const sendHandlers = {
     'note-save': n => {

@@ -95,9 +95,14 @@
   }
 
   // Отправить: всё, что изменено здесь и не спорит с облаком. Спорное ждёт «Загрузить».
-  async function send({ provider, local, base, dev, readMedia }) {
+  // Столько удалений за раз — уже «массовое»: без явного подтверждения не отправляем и не применяем.
+  // Защита от беды, когда устройство потеряло свои данные и считает, что их «удалили».
+  const MASS_DELETE = 3;
+  async function send({ provider, local, base, dev, readMedia, allowDelete }) {
     const cloud = await provider.read() || emptyCloud();
     const { out, conflicts, lh } = await diff(local, base, cloud);
+    const dels = [...out].filter(([k, op]) => op === 'del' && !conflicts.includes(k)).length;
+    if (dels >= MASS_DELETE && !allowDelete) return { sent: 0, blocked: 0, confirmDelete: dels };
     let sent = 0;
     const need = new Set();
     for (const [k, op] of out) {
@@ -128,10 +133,12 @@
   }
 
   // Загрузить: изменения с других устройств. При конфликте своя версия остаётся, облачная — рядом копией.
-  async function load({ provider, local, base, haveMedia, writeMedia, newId }) {
+  async function load({ provider, local, base, haveMedia, writeMedia, newId, allowDelete }) {
     const cloud = await provider.read();
     if (!cloud) return { loaded: 0, conflicts: 0, changes: [] };
     const { out, inc } = await diff(local, base, cloud);
+    const dels = [...inc].filter(([k, op]) => op === 'del' && out.get(k) !== 'put').length;
+    if (dels >= MASS_DELETE && !allowDelete) return { loaded: 0, conflicts: 0, changes: [], confirmDelete: dels };
     const changes = [];
     let conflicts = 0;
     for (const [k, op] of inc) {
@@ -164,7 +171,31 @@
 
   async function status(local, base, cloud) {
     const { out, inc, conflicts } = await diff(local, base, cloud || emptyCloud());
-    return { out: out.size, inc: inc.size, conflicts: conflicts.length };
+    const dels = m => [...m.values()].filter(op => op === 'del').length;
+    return { out: out.size, inc: inc.size, conflicts: conflicts.length, outDel: dels(out), incDel: dels(inc) };
+  }
+
+  // Восстановить облако с этого устройства: всё, что есть здесь, кладём в облако поверх чужих удалений и правок.
+  // То, чего здесь нет, в облаке остаётся (придёт сюда при «Загрузить»). Ничего на устройствах не удаляется.
+  async function restore({ provider, local, base, dev, readMedia }) {
+    const cloud = await provider.read() || emptyCloud();
+    const need = new Set();
+    for (const k of Object.keys(base)) delete base[k];
+    for (const [k, data] of local) {
+      const h = await hash(data);
+      cloud.items[k] = { h, data, t: Date.now(), dev };
+      delete cloud.deleted[k];
+      base[k] = h;
+      mediaNames(data).forEach(n => need.add(n));
+    }
+    const have = new Set(await provider.listMedia());
+    for (const name of need) {
+      if (have.has(name)) continue;
+      const buf = await readMedia(name);
+      if (buf) await provider.putMedia(name, buf);
+    }
+    await provider.write(cloud);
+    return { restored: local.size };
   }
 
   // ---------- шифрование (по желанию): AES-256-GCM, ключ из пароля через PBKDF2-SHA256 ----------
@@ -213,5 +244,5 @@
     };
   }
 
-  return { hash, diff, send, load, status, encrypt, decrypt, isEncrypted, provider, snapshot, apply, clean, normal, mediaNames, emptyCloud };
+  return { hash, diff, send, load, status, restore, encrypt, decrypt, isEncrypted, provider, snapshot, apply, clean, normal, mediaNames, emptyCloud };
 });
