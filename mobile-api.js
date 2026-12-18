@@ -225,6 +225,10 @@ const dropToken = () => { access = ''; accessExp = 0; localStorage.removeItem('g
     'yt-title': async () => '',
     'media-pick': kind => pickFiles(kind),
     'media-import': async () => [],
+    'media-bytes': async src => {
+      if (typeof src === 'string' && src.startsWith('media://')) { const b = await get('media/' + src.slice(8)); return b ? new Uint8Array(await b.arrayBuffer()) : null; }
+      try { const r = await fetch(mediaSrc(src)); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; } catch { return null; }
+    },
     'media-paste': async ({ bytes, ext } = {}) => bytes ? storeMedia(new Blob([bytes], { type: MIME[(ext || '').slice(1)] || 'image/png' }), ext) : null,
     'sync-status': refresh => status(refresh),
     'sync-info': async () => (await ready, { connected: isConnected(), test: testCloud, encrypted: !!password }),

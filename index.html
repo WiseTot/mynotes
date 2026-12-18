@@ -407,6 +407,12 @@
   .m-act .m-act-hint { display: none; padding: 0 6px; font-size: 13px; min-width: 0; }
   /* что показывать в каждом режиме: одна карточка / связь / «Связать» / рамка / несколько выбранных */
   .m-act button { display: none; }
+  .m-act button.nocopy { display: none !important; }
+  /* меню по правому клику / долгому нажатию */
+  .ctx { position: fixed; z-index: 60; display: none; min-width: 200px; padding: 5px; border-radius: 12px; }
+  .ctx.show { display: block; animation: fade .15s; }
+  .ctx button { display: block; width: 100%; padding: 8px 12px; border: 0; border-radius: 8px; background: none; color: #fff; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+  .ctx button:hover { background: rgba(255,255,255,.1); }
   .m-act[data-mode="node"] button:not([data-m="cancel"]), .m-act[data-mode="edge"] [data-m="del"],
   .m-act[data-mode="linking"] [data-m="cancel"], .m-act[data-mode="boxing"] [data-m="cancel"],
   .m-act[data-mode="multi"] [data-m="del"], .m-act[data-mode="multi"] [data-m="cancel"] { display: inline-block; }
@@ -1644,8 +1650,43 @@ const graph = initGraph($('v-graph'), {
   getData: graphData,
   onOpen: node => openNote(node.ghost ? createNote(node.name).id : node.id),
 });
+// ---------- копирование: картинка (любой формат → PNG) и текст в буфер обмена, меню по правому клику ----------
+async function copyImage(src) {
+  try {
+    const bytes = await api.invoke('media-bytes', src);
+    if (!bytes) throw new Error('нет файла');
+    const bmp = await createImageBitmap(new Blob([bytes]));
+    const c = document.createElement('canvas');
+    c.width = bmp.width; c.height = bmp.height;
+    c.getContext('2d').drawImage(bmp, 0, 0);
+    const png = await new Promise(r => c.toBlob(r, 'image/png'));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]); // и на ПК (Electron), и в браузере телефона
+    toast('Картинка скопирована');
+  } catch { toast('Не получилось скопировать картинку'); }
+}
+function copyText(text, msg) { api.send('clipboard-write', text); toast(msg || 'Скопировано'); }
+const ctxEl = Object.assign(document.createElement('div'), { className: 'ctx glass-pop' });
+document.body.append(ctxEl);
+function ctxMenu(x, y, items) { // items: [[надпись, действие], …]
+  ctxEl.replaceChildren(...items.map(([label, fn]) => { const b = document.createElement('button'); b.textContent = label; b.onclick = () => { closeCtx(); fn(); }; return b; }));
+  ctxEl.classList.add('show');
+  ctxEl.style.left = Math.max(6, Math.min(x, innerWidth - ctxEl.offsetWidth - 6)) + 'px';
+  ctxEl.style.top = Math.max(6, Math.min(y, innerHeight - ctxEl.offsetHeight - 6)) + 'px';
+}
+const closeCtx = () => ctxEl.classList.remove('show');
+document.addEventListener('pointerdown', e => { if (!e.target.closest('.ctx')) closeCtx(); }, true);
+addEventListener('keydown', e => { if (e.key === 'Escape') closeCtx(); });
+addEventListener('blur', closeCtx);
+// правый клик по картинке в заметке (на телефоне — долгое нажатие)
+textEl.addEventListener('contextmenu', e => {
+  const img = e.target.closest?.('img.nimg');
+  if (!img) return;
+  e.preventDefault();
+  ctxMenu(e.clientX, e.clientY, [['⧉ Копировать картинку', () => copyImage(img.dataset.src || img.src)]]);
+});
+
 const map = initMap($('v-map'), {
-  api, esc, nameOf,
+  api, esc, nameOf, copyImage, copyText, ctxMenu,
   getNotes: () => notes.filter(n => !isEmpty(n)),
   openNote,
 });

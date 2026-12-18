@@ -14,7 +14,7 @@ const FONTS = {
   script: ['Каллиграфия', '"Segoe Script",Gabriola,cursive'],
 };
 
-function initMap(root, { api, esc, nameOf, getNotes, openNote }) {
+function initMap(root, { api, esc, nameOf, getNotes, openNote, copyImage, copyText, ctxMenu }) {
   root.innerHTML = `<div class="mview">
     <div class="m-stage">
       <div class="m-world">
@@ -57,7 +57,7 @@ function initMap(root, { api, esc, nameOf, getNotes, openNote }) {
       <select class="ffont" title="Шрифт" aria-label="Шрифт"></select>
     </div>
     <div class="m-act glass-pop" role="toolbar" aria-label="Действия с карточкой">
-      <button data-m="link">🔗 Связать</button><button data-m="edit">✎ Изменить</button><button data-m="del">🗑 Удалить</button>
+      <button data-m="link">🔗 Связать</button><button data-m="edit">✎ Изменить</button><button data-m="copy">⧉ Копировать</button><button data-m="del">🗑 Удалить</button>
       <span class="m-act-hint">Нажми на карточку, с которой связать</span><button data-m="cancel">Отмена</button>
     </div>
   </div>`;
@@ -329,6 +329,7 @@ function initMap(root, { api, esc, nameOf, getNotes, openNote }) {
     const key = many ? 'multi' : sel, armed = !!key && delArmed === key;
     del.textContent = armed ? 'Точно удалить?' : edge ? '🗑 Удалить связь' : many ? '🗑 Удалить все' : '🗑 Удалить';
     del.classList.toggle('armed', armed);
+    actEl.querySelector('[data-m="copy"]').classList.toggle('nocopy', !copyItems(n).length); // «Копировать» — только у картинок и видео YouTube
   }
   const disarm = () => { delArmed = null; clearTimeout(delArmT); };
   actEl.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); }); // не снимать выделение и не прятать клавиатуру
@@ -337,6 +338,7 @@ function initMap(root, { api, esc, nameOf, getNotes, openNote }) {
     if (!a) return;
     if (a !== 'del') disarm();
     if (a === 'link' && n) linkFrom = n.id;
+    if (a === 'copy' && n) copyItems(n)[0]?.[1]();
     if (a === 'cancel') { if (linkFrom) linkFrom = null; else if (picked.size) { picked.clear(); sync(); } else boxMode = false; }
     if (a === 'edit' && n) {
       if (n.type === 'text') startEdit(n);
@@ -637,7 +639,22 @@ function initMap(root, { api, esc, nameOf, getNotes, openNote }) {
     tmp.style.display = 'none';
     if (d.moved) save();
   });
-  stage.addEventListener('contextmenu', e => { if (!e.target.closest('[contenteditable], input')) e.preventDefault(); });
+  // правый клик (на телефоне — долгое нажатие): у картинки — «Копировать картинку», у видео YouTube — «Копировать ссылку»
+  stage.addEventListener('contextmenu', e => {
+    if (e.target.closest('[contenteditable], input')) return;
+    e.preventDefault();
+    const nEl = realTarget(e).closest?.('.mn'), items = copyItems(nEl && node(nEl.dataset.id));
+    if (items.length && ctxMenu) ctxMenu(e.clientX, e.clientY, items);
+  });
+  function copyItems(n) {
+    if (!n) return [];
+    if (n.type === 'image' && copyImage) return [['⧉ Копировать картинку', () => copyImage(n.src)]];
+    if (n.type === 'video' && copyText) {
+      const s = Math.floor(n.start || 0), url = 'https://youtu.be/' + n.vid + (s ? '?t=' + s : ''); // у фрагмента — с его начала
+      return [['⧉ Копировать ссылку на видео', () => copyText(url, 'Ссылка на видео скопирована')]];
+    }
+    return [];
+  }
   stage.addEventListener('dragstart', e => e.preventDefault());
 
   let lastPointer = 'mouse';
